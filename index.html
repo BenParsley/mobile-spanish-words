@@ -665,7 +665,7 @@
             <div class="quiz-meta" id="quizWordDetails"></div>
           </div>
 
-          <input type="text" id="answerInput" placeholder="Type the English meaning..." autocomplete="off" autocapitalize="none" />
+          <input type="text" id="answerInput" placeholder="Type the English meaning..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
 
           <div class="answer-actions">
             <button class="btn primary" id="submitAnswerBtn">Check Answer</button>
@@ -843,7 +843,7 @@
       return records[wordId];
     }
 
-    const sets = [...new Set(WORDS.map(w => w.set))].sort((a, b) => a - b);
+    function getSets() { return [...new Set(WORDS.map(w => w.set))].sort((a, b) => a - b); }
 
     const state = {
       mode: sessionData.mode || "browse",
@@ -954,7 +954,7 @@
 
       const quizSetSelect = document.getElementById("quizSetSelect");
       quizSetSelect.innerHTML = "";
-      sets.forEach(s => {
+      getSets().forEach(s => {
         const startRank = (s - 1) * 50 + 1;
         const endRank = Math.min(s * 50, WORDS.length);
         const o = document.createElement("option");
@@ -1010,7 +1010,7 @@
       document.getElementById("overallProgressFill").style.width = `${pct}%`;
 
       const grid = document.getElementById("setsGrid");
-      grid.innerHTML = sets.map(s => {
+      grid.innerHTML = getSets().map(s => {
         const slice = WORDS.filter(w => w.set === s);
         const k = slice.filter(w => (w.status || "").toLowerCase() === "known").length;
         const p = slice.filter(w => (w.status || "").toLowerCase().startsWith("part")).length;
@@ -1057,6 +1057,10 @@
       });
 
       const tbody = document.getElementById("browseTbody");
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted); text-align:center; padding:18px;">No matching words.</td></tr>';
+        return;
+      }
       tbody.innerHTML = rows.map(w => {
         const b = badgeInfo(w.status);
         const rec = getRec(w.id);
@@ -1416,18 +1420,21 @@
     document.getElementById("directionToggleBtn").addEventListener("click", e => {
       state.direction = state.direction === "es-en" ? "en-es" : "es-en";
       e.target.textContent = state.direction === "es-en" ? "Spanish → English" : "English → Spanish";
+      saveSession();
       renderQuiz();
     });
 
     document.getElementById("shuffleToggleBtn").addEventListener("click", e => {
       state.shuffle = !state.shuffle;
       e.target.textContent = state.shuffle ? "Order: Shuffled" : "Order: Sequential";
+      saveSession();
     });
 
     document.getElementById("autoPromoteBtn").addEventListener("click", e => {
       state.autoPromote = !state.autoPromote;
       e.target.classList.toggle("active", state.autoPromote);
       e.target.textContent = state.autoPromote ? "Auto-Promote: ON" : "Auto-Promote: OFF";
+      saveSession();
     });
 
     document.getElementById("resetCapBtn").addEventListener("click", () => {
@@ -1466,11 +1473,58 @@
     document.getElementById("undoBtn").addEventListener("click", handleUndo);
 
     document.getElementById("skipBtn").addEventListener("click", () => {
-      const next = pickNextWord(state.currentWordId);
-      if (next) state.currentWordId = next.id;
+      const input = document.getElementById("answerInput");
+      const cur = WORDS.find(w => w.id === state.currentWordId);
+      if (!cur) return;
+
+      const rec = getRec(cur.id);
+      const prevRecSnapshot = { ...rec };
+      const prevStatus = cur.status;
+      const prevReviewed = cur.lastReviewed;
+
+      rec.seen = (rec.seen || 0) + 1;
+      rec.incorrect = (rec.incorrect || 0) + 1;
+      rec.lastResult = "incorrect";
+      rec.lastAnswer = "[skipped]";
+      if (rec.seen >= MAX_SEEN_CAP) rec.retired = true;
+
+      const promptWord = state.direction === "es-en" ? cur.spanish : cur.english;
+      const expected = state.direction === "es-en" ? cur.english : cur.spanish;
+      cur.lastReviewed = new Date().toISOString();
+
+      let demoNote = "";
+      if (state.autoPromote && cur.status === "known") {
+        cur.status = "partly known";
+        demoNote = " · Demoted to Partial";
+      }
+
+      pushUndoSnapshot({
+        wordId: cur.id,
+        promptWord,
+        expected,
+        userAnswer: "[skipped]",
+        wasCorrect: false,
+        prevRecSnapshot,
+        prevStatus,
+        prevReviewed
+      });
+
+      saveRecords();
+      saveWords();
+
+      showFeedback(
+        "err",
+        `<strong>Skipped (marked incorrect)</strong>${demoNote}` +
+        `<div class="feedback-line">Question: <strong>${escapeHtml(promptWord)}</strong></div>` +
+        `<div class="feedback-line">Your answer: (skipped)</div>` +
+        `<div class="feedback-line">Correct answer: <strong>${escapeHtml(expected)}</strong></div>`
+      );
+
+      input.value = "";
+      state.currentWordId = pickNextWord(cur.id)?.id ?? null;
       saveCurrentPosition(state.currentWordId);
-      document.getElementById("feedbackBox").className = "feedback";
       renderQuiz();
+      if (!input.disabled) input.focus();
     });
 
     document.getElementById("saveNoteBtn").addEventListener("click", () => {
@@ -1523,52 +1577,59 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const text = String(reader.result || "");
-          const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-          if (lines.length < 2) throw new Error("CSV appears empty.");
-          const parseLine = line => {
-            const out = []; let cur = ""; let inQ = false;
-            for (let i = 0; i < line.length; i++) {
-              const ch = line[i];
-              if (inQ) {
-                if (ch === '"' && line[i+1] === '"') { cur += '"'; i++; }
-                else if (ch === '"') inQ = false;
-                else cur += ch;
-              } else {
-                if (ch === '"') inQ = true;
-                else if (ch === ',') { out.push(cur); cur = ""; }
-                else cur += ch;
-              }
+          const text = String(reader.result || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+          const rowsParsed = [];
+          let cur = "", inQ = false, row = [];
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (inQ) {
+              if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+              else if (ch === '"') inQ = false;
+              else cur += ch;
+            } else {
+              if (ch === '"') inQ = true;
+              else if (ch === ',') { row.push(cur); cur = ""; }
+              else if (ch === '\n') {
+                row.push(cur);
+                if (row.some(c => c.trim().length > 0)) rowsParsed.push(row);
+                row = []; cur = "";
+              } else cur += ch;
             }
-            out.push(cur);
-            return out;
+          }
+          if (cur.length > 0 || row.length > 0) {
+            row.push(cur);
+            if (row.some(c => c.trim().length > 0)) rowsParsed.push(row);
+          }
+          if (rowsParsed.length < 2) throw new Error("CSV appears empty.");
+          const hdr = rowsParsed[0].map(h => h.trim().toLowerCase());
+          const colVal = (cols, name, fallback = "") => {
+            const i = hdr.indexOf(name);
+            return i >= 0 && i < cols.length ? cols[i] : fallback;
           };
-          const hdr = parseLine(lines[0]).map(h => h.trim().toLowerCase());
-          const idx = name => hdr.indexOf(name);
           const imported = [];
-          for (let i = 1; i < lines.length; i++) {
-            const cols = parseLine(lines[i]);
-            const rank = Number(cols[idx("rank")] || i);
-            const id = Number(cols[idx("id")] || i);
+          for (let i = 1; i < rowsParsed.length; i++) {
+            const cols = rowsParsed[i];
+            const rank = Number(colVal(cols, "rank", i)) || i;
+            const id = Number(colVal(cols, "id", i)) || i;
             imported.push({
               id, rank,
-              set: Number(cols[idx("set")] || (Math.floor((rank - 1) / 50) + 1)),
-              spanish: cols[idx("spanish")] || "",
-              english: cols[idx("english")] || "",
-              pos: cols[idx("pos")] || "",
-              register: cols[idx("register")] || "standard",
-              origin: cols[idx("origin")] || "standard",
-              gender: cols[idx("gender")] || "",
-              status: (cols[idx("status")] || "unknown").trim().toLowerCase(),
-              lastReviewed: cols[idx("lastreviewed")] || "",
-              note: cols[idx("note")] || ""
+              set: Number(colVal(cols, "set", Math.floor((rank - 1) / 50) + 1)) || (Math.floor((rank - 1) / 50) + 1),
+              spanish: colVal(cols, "spanish", ""),
+              english: colVal(cols, "english", ""),
+              pos: colVal(cols, "pos", ""),
+              register: colVal(cols, "register", "standard"),
+              origin: colVal(cols, "origin", "standard"),
+              gender: colVal(cols, "gender", ""),
+              status: String(colVal(cols, "status", "unknown")).trim().toLowerCase() || "unknown",
+              lastReviewed: colVal(cols, "lastreviewed", ""),
+              note: colVal(cols, "note", "")
             });
-            if (idx("seen_count") >= 0 || idx("correct") >= 0) {
+            if (hdr.includes("seen_count") || hdr.includes("correct")) {
               records[id] = {
-                seen: Number(cols[idx("seen_count")] || 0),
-                correct: Number(cols[idx("correct")] || 0),
-                incorrect: Number(cols[idx("incorrect")] || 0),
-                retired: String(cols[idx("retired")] || "false").toLowerCase() === "true",
+                seen: Number(colVal(cols, "seen_count", 0)) || 0,
+                correct: Number(colVal(cols, "correct", 0)) || 0,
+                incorrect: Number(colVal(cols, "incorrect", 0)) || 0,
+                retired: String(colVal(cols, "retired", "false")).toLowerCase() === "true",
                 lastResult: null,
                 lastAnswer: ""
               };
