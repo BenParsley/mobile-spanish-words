@@ -649,7 +649,7 @@
             <button class="btn sm" id="directionToggleBtn">Spanish → English</button>
             <button class="btn sm" id="shuffleToggleBtn">Order: Sequential</button>
             <button class="btn sm active" id="autoPromoteBtn">Auto-Promote: ON</button>
-            <button class="btn sm warn" id="resetCapBtn">Reset 5-Cap</button>
+            <button class="btn sm warn" id="resetCapBtn">Reset 3-Cap</button>
             <button class="btn sm danger" id="resetSetRecordsBtn">Reset Records</button>
           </div>
         </details>
@@ -701,7 +701,7 @@
         <div class="panel">
           <div class="row-between" style="margin-bottom:8px;">
             <strong>Queue Records</strong>
-            <span class="sub">5-view cap</span>
+            <span class="sub">3-view cap</span>
           </div>
           <div class="table-wrap" style="max-height: 440px; overflow-y: auto;">
             <table>
@@ -754,7 +754,7 @@
     const WORDS_STORAGE_KEY = "spanish_1000_words_master_v3";
     const RECORDS_STORAGE_KEY = "spanish_1000_drill_records_v3";
     const SESSION_STORAGE_KEY = "spanish_1000_session_v1";
-    const MAX_SEEN_CAP = 5;
+    const MAX_SEEN_CAP = 3;
     const MAX_UNDO_STEPS = 3;
 
     function loadSession() {
@@ -1171,7 +1171,7 @@
       } else {
         document.getElementById("quizPromptHeader").textContent = "Queue complete";
         document.getElementById("quizPromptWord").textContent = "All words retired";
-        document.getElementById("quizWordDetails").textContent = "Open Configure to reset the 5-cap or switch queues.";
+        document.getElementById("quizWordDetails").textContent = "Open Configure to reset the 3-cap or switch queues.";
         document.getElementById("wordNoteInput").value = "";
         input.disabled = true;
         document.getElementById("submitAnswerBtn").disabled = true;
@@ -1448,7 +1448,7 @@
       state.currentWordId = null;
       state.undoStack = [];
       saveCurrentPosition(null);
-      showFeedback("info", "Reset 5-appearance cap for this queue.");
+      showFeedback("info", "Reset 3-appearance cap for this queue.");
       renderQuiz();
     });
 
